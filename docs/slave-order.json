@@ -1,0 +1,89 @@
+{
+    "order": [
+        {
+            "n": 1,
+            "recv_wall": 1796680158.187895,
+            "peer": "('127.0.0.1', 56286)",
+            "tid": 13,
+            "unit": 1,
+            "fc": 3,
+            "fc_name": "read_holding",
+            "addr": 0,
+            "qty": 16,
+            "value": null,
+            "result": "exception",
+            "exception_code": 2
+        },
+        {
+            "n": 2,
+            "recv_wall": 1796680158.188105,
+            "peer": "('127.0.0.1', 56286)",
+            "tid": 14,
+            "unit": 1,
+            "fc": 3,
+            "fc_name": "read_holding",
+            "addr": 0,
+            "qty": 8,
+            "value": null,
+            "result": "ok",
+            "exception_code": null
+        },
+        {
+            "n": 3,
+            "recv_wall": 1796680158.188311,
+            "peer": "('127.0.0.1', 56286)",
+            "tid": 15,
+            "unit": 1,
+            "fc": 3,
+            "fc_name": "read_holding",
+            "addr": 8,
+            "qty": 4,
+            "value": null,
+            "result": "ok",
+            "exception_code": null
+        },
+        {
+            "n": 4,
+            "recv_wall": 1796680158.18849,
+            "peer": "('127.0.0.1', 56286)",
+            "tid": 16,
+            "unit": 1,
+            "fc": 3,
+            "fc_name": "read_holding",
+            "addr": 12,
+            "qty": 4,
+            "value": null,
+            "result": "exception",
+            "exception_code": 2
+        },
+        {
+            "n": 5,
+            "recv_wall": 1796680158.188659,
+            "peer": "('127.0.0.1', 56286)",
+            "tid": 17,
+            "unit": 1,
+            "fc": 6,
+            "fc_name": "write_single",
+            "addr": 100,
+            "qty": null,
+            "value": 4660,
+            "result": "ok",
+            "exception_code": null
+        },
+        {
+            "n": 6,
+            "recv_wall": 1796680158.209255,
+            "peer": "('127.0.0.1', 56286)",
+            "tid": 18,
+            "unit": 1,
+            "fc": 3,
+            "fc_name": "read_holding",
+            "addr": 0,
+            "qty": 4,
+            "value": null,
+            "result": "ok",
+            "exception_code": null
+        }
+    ],
+    "count": 6
+}

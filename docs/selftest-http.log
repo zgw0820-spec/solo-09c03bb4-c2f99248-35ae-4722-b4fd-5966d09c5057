@@ -1,0 +1,30 @@
+
+=== H1 /health ===
+  [PASS] 健康检查返回网关配置
+
+=== H2 /trial/demo 一键合读-拆读-顺序 ===
+  [PASS] demo 五项业务检查全部通过: {'R1_data_correct': True, 'R2_data_correct': True, 'R3_illegal_exception_02': True, 'W1_write_ok': True, 'R4_data_correct': True, 'original_tids_preserved': True}
+  [PASS] API 返回的从站顺序与预期合读/拆读/屏障序列一致
+  [PASS] H2 接单顺序屏障不变量(先读先完成/后读等写应答)
+  [PASS] H2 网关派发序列 == 从站实收序列 (6 次上游调用)
+
+=== H3 /slave/order 代理可独立查看 ===
+  [PASS] GET /slave/order 返回 6 条实收记录
+
+=== H4 /trial/burst 并发突发 + 痕迹 ===
+  [PASS] 并发突发全部成功
+  [PASS] 并发重叠读被合读(上游读 1 < 6)
+  [PASS] H4 接单顺序屏障不变量(先读先完成/后读等写应答)
+  [PASS] H4 网关派发序列 == 从站实收序列 (2 次上游调用)
+
+=== H5 裸帧: 自定义 TID 回带 + 非 03/06 拒绝(经发布的网关端口) ===
+  [PASS] 三个自定义 TID 全部回带
+  [PASS] 裸帧 FC03 数据正确
+  [PASS] 裸帧 FC06 回显正确
+  [PASS] FC01 在网关被异常 01 拒绝(只转发 03/06)
+
+=== H6 单读/单写接口 ===
+  [PASS] POST /trial/read 正常
+  [PASS] POST /trial/write 正常
+
+--- http 黑盒自测: 16 passed, 0 failed ---

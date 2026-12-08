@@ -1,0 +1,72 @@
+# Modbus TCP 合读网关 + 本地 PLC 从站
+# 启动: docker compose up --build
+# 试发演示: curl -X POST http://127.0.0.1:8000/trial/demo -H 'Content-Type: application/json' -d '{}'
+# 看从站实收顺序: curl http://127.0.0.1:8000/slave/order
+# 网关派发事件:   curl http://127.0.0.1:8000/gateway/events
+services:
+  slave:
+    build: .
+    container_name: modbus-gw-slave
+    command: ["python", "-m", "app.slave"]
+    environment:
+      # 本地从站 Modbus 监听 502, 管理 HTTP 监听 8081
+      SLAVE_MODBUS_HOST: "0.0.0.0"
+      SLAVE_MODBUS_PORT: "502"
+      SLAVE_ADMIN_HOST: "0.0.0.0"
+      SLAVE_ADMIN_PORT: "8081"
+      # 默认非法地址区间(闭区间, 逗号分隔多个; 支持 12 或 12-15)
+      SLAVE_ILLEGAL_RANGES: "12-15"
+      # 可选初始寄存器, 形如 "7=4660;100=1234"(十进制或 0x 十六进制)
+      SLAVE_INIT_REGISTERS: ""
+    ports:
+      # 直接访问从站 Modbus(便于用外部 Modbus 客户端对照)与管理接口
+      - "1502:502"
+      - "8081:8081"
+    healthcheck:
+      # python:3.11-slim 不带 curl, 用标准库探管理接口
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8081/health', timeout=3).status==200 else 1)"]
+      interval: 3s
+      timeout: 5s
+      retries: 10
+      start_period: 2s
+    networks:
+      - modbusnet
+    restart: unless-stopped
+
+  gateway:
+    build: .
+    container_name: modbus-gw-gateway
+    depends_on:
+      slave:
+        condition: service_healthy
+    environment:
+      # FastAPI 与网关 Modbus 监听
+      API_HOST: "0.0.0.0"
+      API_PORT: "8000"
+      GATEWAY_LISTEN_HOST: "0.0.0.0"
+      GATEWAY_LISTEN_PORT: "5020"
+      # 上游本地从站(compose 服务名)
+      SLAVE_HOST: "slave"
+      SLAVE_MODBUS_PORT: "502"
+      SLAVE_ADMIN_URL: "http://slave:8081"
+      # 合读短窗(毫秒); 窗内重叠/相邻读合并, 窗内写作为屏障
+      COALESCE_WINDOW_MS: "20"
+      # /trial/* 由 API 进程内的 Modbus 客户端回连本机网关
+      TRIAL_GATEWAY_HOST: "127.0.0.1"
+      TRIAL_GATEWAY_PORT: "5020"
+    ports:
+      - "8000:8000"     # FastAPI 试验/核对入口
+      - "5020:5020"     # 网关 Modbus TCP(只转发 03/06)
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).status==200 else 1)"]
+      interval: 3s
+      timeout: 5s
+      retries: 10
+      start_period: 3s
+    networks:
+      - modbusnet
+    restart: unless-stopped
+
+networks:
+  modbusnet:
+    driver: bridge

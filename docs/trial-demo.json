@@ -1,0 +1,549 @@
+{
+    "scenario": "coalesce_overlap_adjacent_then_illegal_split_then_write_barrier_then_read",
+    "expected_slave_sequence": [
+        "FC03 addr=0 qty=16  (R1+R2+R3 \u76f8\u90bb\u5408\u5e76 [0,16), \u542b\u975e\u6cd5 12..15 -> 02)",
+        "FC03 addr=0 qty=8   (\u62c6\u8bfb R1, \u6210\u529f)",
+        "FC03 addr=8 qty=4   (\u62c6\u8bfb R2, \u6210\u529f)",
+        "FC03 addr=12 qty=4  (\u62c6\u8bfb R3, \u4ecd 02)",
+        "FC06 addr=100 value=0x1234 (\u5c4f\u969c\u5199)",
+        "FC03 addr=0 qty=4   (\u5199\u540e\u8bfb R4)"
+    ],
+    "mode": "pipelined",
+    "results": [
+        {
+            "index": 0,
+            "label": "R1-\u8d8b\u52bf\u56fe\u8bfb0-7",
+            "op": "read",
+            "addr": 0,
+            "qty": 8,
+            "value": null,
+            "client_tid": 1,
+            "ok": true,
+            "data": [
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7,
+                8
+            ],
+            "exception_code": null,
+            "error": null,
+            "elapsed_ms": 0.8
+        },
+        {
+            "index": 1,
+            "label": "R2-\u63a7\u5236\u53f0\u8bfb8-11",
+            "op": "read",
+            "addr": 8,
+            "qty": 4,
+            "value": null,
+            "client_tid": 2,
+            "ok": true,
+            "data": [
+                9,
+                10,
+                11,
+                12
+            ],
+            "exception_code": null,
+            "error": null,
+            "elapsed_ms": 0.98
+        },
+        {
+            "index": 2,
+            "label": "R3-\u8bfb\u975e\u6cd5\u533a12-15",
+            "op": "read",
+            "addr": 12,
+            "qty": 4,
+            "value": null,
+            "client_tid": 3,
+            "ok": false,
+            "data": null,
+            "exception_code": 2,
+            "error": "Modbus exception 0x02",
+            "elapsed_ms": 1.15
+        },
+        {
+            "index": 3,
+            "label": "W1-\u63a7\u5236\u53f0\u5199100",
+            "op": "write",
+            "addr": 100,
+            "qty": null,
+            "value": 4660,
+            "client_tid": 4,
+            "ok": true,
+            "data": null,
+            "exception_code": null,
+            "error": null,
+            "elapsed_ms": 1.26
+        },
+        {
+            "index": 4,
+            "label": "R4-\u5199\u540e\u8bfb0-3",
+            "op": "read",
+            "addr": 0,
+            "qty": 4,
+            "value": null,
+            "client_tid": 5,
+            "ok": true,
+            "data": [
+                1,
+                2,
+                3,
+                4
+            ],
+            "exception_code": null,
+            "error": null,
+            "elapsed_ms": 21.92
+        }
+    ],
+    "checks": {
+        "R1_data_correct": true,
+        "R2_data_correct": true,
+        "R3_illegal_exception_02": true,
+        "W1_write_ok": true,
+        "R4_data_correct": true,
+        "original_tids_preserved": true
+    },
+    "gateway_events": [
+        {
+            "id": 85,
+            "wall": 1796680158.187493,
+            "kind": "client_connect",
+            "conn": 12,
+            "peer": "('127.0.0.1', 49986)"
+        },
+        {
+            "id": 86,
+            "wall": 1796680158.187643,
+            "kind": "accept",
+            "seq": 16,
+            "conn": 12,
+            "tid": 1,
+            "unit": 1,
+            "fc": 3,
+            "request_kind": "read",
+            "addr": 0,
+            "qty": 8,
+            "value": 0
+        },
+        {
+            "id": 87,
+            "wall": 1796680158.187658,
+            "kind": "accept",
+            "seq": 17,
+            "conn": 12,
+            "tid": 2,
+            "unit": 1,
+            "fc": 3,
+            "request_kind": "read",
+            "addr": 8,
+            "qty": 4,
+            "value": 0
+        },
+        {
+            "id": 88,
+            "wall": 1796680158.187667,
+            "kind": "accept",
+            "seq": 18,
+            "conn": 12,
+            "tid": 3,
+            "unit": 1,
+            "fc": 3,
+            "request_kind": "read",
+            "addr": 12,
+            "qty": 4,
+            "value": 0
+        },
+        {
+            "id": 89,
+            "wall": 1796680158.187674,
+            "kind": "accept",
+            "seq": 19,
+            "conn": 12,
+            "tid": 4,
+            "unit": 1,
+            "fc": 6,
+            "request_kind": "write",
+            "addr": 100,
+            "qty": 0,
+            "value": 4660
+        },
+        {
+            "id": 90,
+            "wall": 1796680158.18768,
+            "kind": "accept",
+            "seq": 20,
+            "conn": 12,
+            "tid": 5,
+            "unit": 1,
+            "fc": 3,
+            "request_kind": "read",
+            "addr": 0,
+            "qty": 4,
+            "value": 0
+        },
+        {
+            "id": 91,
+            "wall": 1796680158.187793,
+            "kind": "read_batch",
+            "seq_list": [
+                16,
+                17,
+                18
+            ],
+            "conn_list": [
+                12,
+                12,
+                12
+            ],
+            "batch_size": 3,
+            "merged": true,
+            "merged_member_seqs": [
+                16,
+                17,
+                18
+            ],
+            "components": [
+                {
+                    "unit": 1,
+                    "start": 0,
+                    "end": 16,
+                    "span": 16,
+                    "chunks": [
+                        [
+                            0,
+                            16
+                        ]
+                    ],
+                    "member_seqs": [
+                        16,
+                        17,
+                        18
+                    ],
+                    "member_ranges": [
+                        {
+                            "seq": 16,
+                            "addr": 0,
+                            "qty": 8,
+                            "tid": 1
+                        },
+                        {
+                            "seq": 17,
+                            "addr": 8,
+                            "qty": 4,
+                            "tid": 2
+                        },
+                        {
+                            "seq": 18,
+                            "addr": 12,
+                            "qty": 4,
+                            "tid": 3
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "id": 92,
+            "wall": 1796680158.187799,
+            "kind": "coalesced_upstream_read",
+            "unit": 1,
+            "addr": 0,
+            "qty": 16,
+            "chunk_count": 1,
+            "member_seqs": [
+                16,
+                17,
+                18
+            ]
+        },
+        {
+            "id": 93,
+            "wall": 1796680158.187999,
+            "kind": "coalesce_illegal_address_split",
+            "unit": 1,
+            "component_start": 0,
+            "component_end": 16,
+            "failed_chunk": [
+                0,
+                16
+            ],
+            "code": 2,
+            "member_seqs": [
+                16,
+                17,
+                18
+            ]
+        },
+        {
+            "id": 94,
+            "wall": 1796680158.188024,
+            "kind": "split_upstream_read",
+            "seq": 16,
+            "tid": 1,
+            "unit": 1,
+            "addr": 0,
+            "qty": 8
+        },
+        {
+            "id": 95,
+            "wall": 1796680158.188212,
+            "kind": "split_upstream_read_ok",
+            "seq": 16,
+            "upstream_tid": 14,
+            "addr": 0,
+            "qty": 8
+        },
+        {
+            "id": 96,
+            "wall": 1796680158.188248,
+            "kind": "reply_read",
+            "seq": 16,
+            "tid": 1,
+            "addr": 0,
+            "qty": 8,
+            "delivered": true,
+            "source": "split"
+        },
+        {
+            "id": 97,
+            "wall": 1796680158.188252,
+            "kind": "split_upstream_read",
+            "seq": 17,
+            "tid": 2,
+            "unit": 1,
+            "addr": 8,
+            "qty": 4
+        },
+        {
+            "id": 98,
+            "wall": 1796680158.188381,
+            "kind": "split_upstream_read_ok",
+            "seq": 17,
+            "upstream_tid": 15,
+            "addr": 8,
+            "qty": 4
+        },
+        {
+            "id": 99,
+            "wall": 1796680158.188433,
+            "kind": "reply_read",
+            "seq": 17,
+            "tid": 2,
+            "addr": 8,
+            "qty": 4,
+            "delivered": true,
+            "source": "split"
+        },
+        {
+            "id": 100,
+            "wall": 1796680158.188438,
+            "kind": "split_upstream_read",
+            "seq": 18,
+            "tid": 3,
+            "unit": 1,
+            "addr": 12,
+            "qty": 4
+        },
+        {
+            "id": 101,
+            "wall": 1796680158.188572,
+            "kind": "split_upstream_read_exception",
+            "seq": 18,
+            "code": 2,
+            "upstream_tid": 16
+        },
+        {
+            "id": 102,
+            "wall": 1796680158.188604,
+            "kind": "dispatch_write",
+            "seq": 19,
+            "conn": 12,
+            "tid": 4,
+            "unit": 1,
+            "addr": 100,
+            "value": 4660
+        },
+        {
+            "id": 103,
+            "wall": 1796680158.188719,
+            "kind": "upstream_write_ok",
+            "seq": 19,
+            "upstream_tid": 17,
+            "addr": 100,
+            "value": 4660
+        },
+        {
+            "id": 104,
+            "wall": 1796680158.188739,
+            "kind": "reply_write",
+            "seq": 19,
+            "delivered": true
+        },
+        {
+            "id": 105,
+            "wall": 1796680158.209136,
+            "kind": "read_batch",
+            "seq_list": [
+                20
+            ],
+            "conn_list": [
+                12
+            ],
+            "batch_size": 1,
+            "merged": false,
+            "merged_member_seqs": [],
+            "components": [
+                {
+                    "unit": 1,
+                    "start": 0,
+                    "end": 4,
+                    "span": 4,
+                    "chunks": [
+                        [
+                            0,
+                            4
+                        ]
+                    ],
+                    "member_seqs": [
+                        20
+                    ],
+                    "member_ranges": [
+                        {
+                            "seq": 20,
+                            "addr": 0,
+                            "qty": 4,
+                            "tid": 5
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "id": 106,
+            "wall": 1796680158.209146,
+            "kind": "coalesced_upstream_read",
+            "unit": 1,
+            "addr": 0,
+            "qty": 4,
+            "chunk_count": 1,
+            "member_seqs": [
+                20
+            ]
+        },
+        {
+            "id": 107,
+            "wall": 1796680158.209349,
+            "kind": "coalesced_upstream_read_ok",
+            "unit": 1,
+            "addr": 0,
+            "qty": 4,
+            "upstream_tid": 18
+        },
+        {
+            "id": 108,
+            "wall": 1796680158.20938,
+            "kind": "reply_read",
+            "seq": 20,
+            "tid": 5,
+            "addr": 0,
+            "qty": 4,
+            "delivered": true,
+            "source": "coalesced"
+        }
+    ],
+    "gateway_last_id": 108,
+    "slave_order": {
+        "order": [
+            {
+                "n": 1,
+                "recv_wall": 1796680158.187895,
+                "peer": "('127.0.0.1', 56286)",
+                "tid": 13,
+                "unit": 1,
+                "fc": 3,
+                "fc_name": "read_holding",
+                "addr": 0,
+                "qty": 16,
+                "value": null,
+                "result": "exception",
+                "exception_code": 2
+            },
+            {
+                "n": 2,
+                "recv_wall": 1796680158.188105,
+                "peer": "('127.0.0.1', 56286)",
+                "tid": 14,
+                "unit": 1,
+                "fc": 3,
+                "fc_name": "read_holding",
+                "addr": 0,
+                "qty": 8,
+                "value": null,
+                "result": "ok",
+                "exception_code": null
+            },
+            {
+                "n": 3,
+                "recv_wall": 1796680158.188311,
+                "peer": "('127.0.0.1', 56286)",
+                "tid": 15,
+                "unit": 1,
+                "fc": 3,
+                "fc_name": "read_holding",
+                "addr": 8,
+                "qty": 4,
+                "value": null,
+                "result": "ok",
+                "exception_code": null
+            },
+            {
+                "n": 4,
+                "recv_wall": 1796680158.18849,
+                "peer": "('127.0.0.1', 56286)",
+                "tid": 16,
+                "unit": 1,
+                "fc": 3,
+                "fc_name": "read_holding",
+                "addr": 12,
+                "qty": 4,
+                "value": null,
+                "result": "exception",
+                "exception_code": 2
+            },
+            {
+                "n": 5,
+                "recv_wall": 1796680158.188659,
+                "peer": "('127.0.0.1', 56286)",
+                "tid": 17,
+                "unit": 1,
+                "fc": 6,
+                "fc_name": "write_single",
+                "addr": 100,
+                "qty": null,
+                "value": 4660,
+                "result": "ok",
+                "exception_code": null
+            },
+            {
+                "n": 6,
+                "recv_wall": 1796680158.209255,
+                "peer": "('127.0.0.1', 56286)",
+                "tid": 18,
+                "unit": 1,
+                "fc": 3,
+                "fc_name": "read_holding",
+                "addr": 0,
+                "qty": 4,
+                "value": null,
+                "result": "ok",
+                "exception_code": null
+            }
+        ],
+        "count": 6
+    }
+}
