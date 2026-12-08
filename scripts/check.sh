@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 交付前一键核对: 语法编译 + 进程内端到端自测(50 项断言)。
+# 交付前一键核对: 语法编译 + 进程内端到端自测(75 项断言, 含回包背压 T8)。
 # 用法: bash scripts/check.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."

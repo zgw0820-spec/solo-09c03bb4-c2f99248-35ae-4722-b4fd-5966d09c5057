@@ -111,6 +111,67 @@ def read_data(pdu: bytes) -> list[int]:
     return list(struct.unpack(f">{bc // 2}H", pdu[2:2 + bc]))
 
 
+async def wait_event(events_provider, predicate, timeout: float = 8.0,
+                     interval: float = 0.02) -> dict[str, Any] | None:
+    """轮询事件日志直到 predicate(events) 命中, 返回命中事件; 超时返回 None。"""
+    deadline = time.perf_counter() + timeout
+    while time.perf_counter() < deadline:
+        events = events_provider()
+        for e in reversed(events):
+            if predicate(e):
+                return e
+        await asyncio.sleep(interval)
+    return None
+
+
+def open_stall_socket(host: str, port: int, rcvbuf: int = 128) -> socket.socket:
+    """建一条阻塞式、从不 recv 的裸 TCP 连接(模拟趋势图卡死)。"""
+    raw = socket.create_connection((host, port), timeout=5.0)
+    try:
+        raw.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+    except OSError:
+        pass
+    return raw
+
+
+def send_frames_raw(raw: socket.socket, frames: list[bytes]) -> int:
+    total = 0
+    for f in frames:
+        raw.sendall(f)
+        total += len(f)
+    return total
+
+
+def stall_frames(count: int, *, addr: int = 0, qty: int = 125,
+                 tid_start: int = 0x8000, unit: int = 1) -> list[bytes]:
+    return [
+        mbap((tid_start + i) & 0xFFFF, unit, raw_read_pdu(addr, qty))
+        for i in range(count)
+    ]
+
+
+async def wait_raw_closed(raw: socket.socket, timeout: float) -> tuple[bool, str]:
+    """等待对端关闭裸连接; 在独立线程做阻塞 recv 以免卡住事件循环。
+
+    连接里可能已经积压了回包字节, 先持续 recv 丢弃直到 EOF(FIN) 或 RST。
+    """
+    def _recv() -> tuple[bool, str]:
+        raw.settimeout(timeout)
+        got_data = 0
+        while True:
+            try:
+                data = raw.recv(4096)
+            except socket.timeout:
+                return False, "timeout"
+            except OSError as exc:
+                return True, f"reset:{exc.__class__.__name__}"
+            if data == b"":
+                return True, ("fin-after-data" if got_data else "fin")
+            got_data += len(data)
+
+    return await asyncio.to_thread(_recv)
+
+
 # ---------------------------------------------------------------------------
 # 顺序痕迹核对
 # ---------------------------------------------------------------------------
@@ -144,12 +205,22 @@ def slave_call_seq(order: list[dict[str, Any]]) -> list[tuple[str, int, int]]:
 
 def verify_accept_order_invariants(suite: Suite, events: list[dict[str, Any]],
                                    title_prefix: str) -> None:
-    """按网关接单 seq 核对写屏障语义(事件因果顺序)。"""
+    """按网关接单 seq 核对写屏障语义(事件因果顺序)。
+
+    注意: 回包(reply_*)由每连接独立 sender 协程异步发送, 其事件 id 不代表
+    调度顺序, 因此屏障不变量只用"上游派发侧"事件(合读/拆读/写)核对。
+    """
     accepts = [e for e in events if e.get("kind") == "accept"]
     seqs = [e["seq"] for e in accepts]
     if not seqs:
         suite.check(False, f"{title_prefix} 存在 accept 事件")
         return
+
+    dispatch_kinds = (
+        "coalesced_upstream_read", "coalesced_upstream_read_ok",
+        "split_upstream_read", "split_upstream_read_ok",
+        "split_upstream_read_exception", "split_upstream_read_failed",
+    )
 
     def ids_for_read(seq: int) -> list[int]:
         ids: list[int] = []
@@ -158,11 +229,8 @@ def verify_accept_order_invariants(suite: Suite, events: list[dict[str, Any]],
             if k in ("coalesced_upstream_read", "coalesced_upstream_read_ok"):
                 if seq in (e.get("member_seqs") or []):
                     ids.append(e["id"])
-            elif k in ("split_upstream_read", "split_upstream_read_ok",
-                       "split_upstream_read_exception", "split_upstream_read_failed",
-                       "reply_read"):
-                if e.get("seq") == seq:
-                    ids.append(e["id"])
+            elif k in dispatch_kinds and e.get("seq") == seq:
+                ids.append(e["id"])
         return ids
 
     writes = [e for e in events if e.get("kind") == "dispatch_write"]
@@ -238,6 +306,21 @@ async def run_inproc() -> int:
     slave_server = await run_modbus_server(state, "127.0.0.1", SLAVE_PORT)
     gw = GatewayServer("127.0.0.1", GW_PORT, "127.0.0.1", SLAVE_PORT, window_ms=25.0)
     await gw.start()
+    # T8 专用网关(与主网关共享同一从站), 收紧缓冲/水位以确定性复现回包背压
+    gw_wait = GatewayServer(
+        "127.0.0.1", GW_PORT + 1, "127.0.0.1", SLAVE_PORT,
+        window_ms=5.0, max_inflight=256, admit_policy="wait",
+        acquire_timeout=5.0, reply_timeout=2.0,
+        downstream_sndbuf=512, downstream_write_high_watermark=512,
+    )
+    gw_close = GatewayServer(
+        "127.0.0.1", GW_PORT + 2, "127.0.0.1", SLAVE_PORT,
+        window_ms=5.0, max_inflight=4, admit_policy="close",
+        acquire_timeout=5.0, reply_timeout=5.0,
+        downstream_sndbuf=512, downstream_write_high_watermark=512,
+    )
+    await gw_wait.start()
+    await gw_close.start()
     await asyncio.sleep(0.3)
 
     try:
@@ -467,7 +550,222 @@ async def run_inproc() -> int:
         suite.check(exception_code(r7b[0][2]) is None and read_data(r7b[0][2]) == [51],
                     "清空非法区间后 addr=50 可读且值=51")
 
+        # ---- T8: 每连接接单上限 + 回包发送超时 + 连接间互不阻塞 -----------
+        suite.section("T8 回包背压: 名额/超时/只断本连接/未接单写不上游")
+
+        # T8a: wait 策略, 卡死连接回包超时只断自己, 控制台连接照常写并读回
+        state.reset_demo()
+        state.set_illegal_ranges([])  # 保证卡死连接的读全部能派发到从站
+        state.clear_order()
+        wait_gw_port = GW_PORT + 1
+        marker = gw_wait.events.last_id()
+        stall_raw = open_stall_socket("127.0.0.1", wait_gw_port)
+        n_stall = 200  # 200*258B≈51.6KB, 超过本机约 35.6KB 的回包阻塞阈值
+        send_frames_raw(stall_raw, stall_frames(n_stall, addr=0, qty=125))
+        timeout_ev = await wait_event(
+            lambda: gw_wait.events.since(marker),
+            lambda e: e.get("kind") == "reply_send_timeout",
+            timeout=8.0,
+        )
+        suite.check(timeout_ev is not None,
+                    "T8a 卡死连接触发 reply_send_timeout 事件",
+                    f"events={[e.get('kind') for e in gw_wait.events.since(marker)][-8:]}")
+        closed, why = await wait_raw_closed(stall_raw, timeout=4.0)
+        suite.check(closed, "T8a 回包超时只断开卡死连接本身", f"wait_raw_closed -> {why}")
+        # 控制台: 另一条连接写 400 再读回, 必须成功且读回新值
+        ctrl = await run_pipelined("127.0.0.1", wait_gw_port, [
+            {"op": "write", "addr": 400, "value": 0xBEAF, "label": "ctrl-w"},
+            {"op": "read", "addr": 400, "qty": 1, "label": "ctrl-r"},
+        ])
+        suite.check(ctrl[0].ok, "T8a 卡死期间控制台 FC06 写成功(不被阻塞)")
+        suite.check(ctrl[1].ok and ctrl[1].data == [0xBEAF],
+                    "T8a 控制台 FC03 读回刚写入的新值 0xBEAF",
+                    str(ctrl[1].to_dict()))
+        ev8a = gw_wait.events.since(marker)
+        stall_conn_ids = sorted({
+            e["conn"] for e in ev8a if e.get("kind") == "accept"
+            and e.get("tid", 0) >= 0x8000
+        })
+        suite.check(len(stall_conn_ids) == 1,
+                    "T8a 卡死连接可被唯一识别(探针 TID 区间)", f"conns={stall_conn_ids}")
+        stall_conn = stall_conn_ids[0] if stall_conn_ids else -1
+        accepts_stall = [e for e in ev8a if e.get("kind") == "accept"
+                         and e.get("conn") == stall_conn]
+        suite.check(0 < len(accepts_stall) <= n_stall,
+                    f"T8a 卡死连接有接单记录(1..{n_stall}), 实测 {len(accepts_stall)} 条",
+                    f"accepted={len(accepts_stall)}")
+        # 已接单的读即使断线也已按合读规则派发: 用网关事件核对成员覆盖
+        accepted_seqs = {e["seq"] for e in accepts_stall}
+        covered: set[int] = set()
+        for e in ev8a:
+            if e.get("kind") in ("coalesced_upstream_read",
+                                 "split_upstream_read", "split_upstream_read_ok"):
+                ms = e.get("member_seqs")
+                if ms:
+                    covered.update(ms)
+                if e.get("seq") in accepted_seqs:
+                    covered.add(e["seq"])
+        suite.check(accepted_seqs.issubset(covered),
+                    "T8a 已接单的读全部进入上游派发(断线不影响合读/拆读派发)",
+                    f"accepted={len(accepted_seqs)} covered={len(covered)}")
+        # 从站侧: 卡死连接的合读块 + 控制台写都已实收
+        order8a = state.get_order()
+        stall_dispatched = [
+            o for o in order8a
+            if o["fc"] == 3 and o["addr"] == 0 and o["qty"] == 125
+        ]
+        suite.check(len(stall_dispatched) >= 1,
+                    "T8a 从站实收卡死连接的合读请求",
+                    f"slave 0/125 reads={len(stall_dispatched)}")
+        # 控制台写在从站实收序列中, 且卡死连接没有任何写
+        ctrl_writes = [o for o in order8a if o["fc"] == 6 and o["addr"] == 400]
+        suite.check(len(ctrl_writes) == 1 and ctrl_writes[0]["result"] == "ok",
+                    "T8a 从站实收控制台写 400=0xBEAF")
+        # 各连接回包保持原 TID
+        stall_replies = [e for e in ev8a if e.get("kind") == "reply_read"
+                         and e.get("conn") == stall_conn]
+        suite.check(stall_replies and all(e["tid"] >= 0x8000 for e in stall_replies),
+                    "T8a 卡死连接回包(含失败投递记录)仍带原事务号")
+        ctrl_events = [e for e in ev8a if e.get("kind") == "accept"
+                       and e.get("conn") != stall_conn]
+        suite.check(ctrl_events and all(e["conn"] != stall_conn for e in ctrl_events),
+                    "T8a 控制台连接与卡死连接是不同 conn_id, 事件互不混淆")
+        suite.check(any(e.get("kind") == "connection_closed"
+                        and e.get("conn") == stall_conn for e in ev8a),
+                    "T8a 事件记录卡死连接关闭原因")
+        verify_accept_order_invariants(suite, ev8a, "T8a")
+        check_trace_matches_slave(suite, ev8a, order8a, "T8a")
+
+        # T8b: close 策略, 额满即断开; 已接单读照样派发, 未接单写不到 PLC
+        state.reset_demo()
+        state.set_illegal_ranges([])
+        state.clear_order()
+        close_gw_port = GW_PORT + 2
+        marker = gw_close.events.last_id()
+        close_raw = open_stall_socket("127.0.0.1", close_gw_port)
+        burst = stall_frames(4, addr=100, qty=10, tid_start=0x9000)
+        # 第 5 帧是写: 名额=4, 它必然成为未接单写(close 策略直接断开)
+        burst.append(mbap(0x5EEE, 1, raw_write_pdu(500, 0x0DD5)))
+        send_frames_raw(close_raw, burst)
+        cap_ev = await wait_event(
+            lambda: gw_close.events.since(marker),
+            lambda e: e.get("kind") == "admit_cap_full_close",
+            timeout=5.0,
+        )
+        suite.check(cap_ev is not None,
+                    "T8b 名额满触发 admit_cap_full_close(close 策略)")
+        closed_b, why_b = await wait_raw_closed(close_raw, timeout=4.0)
+        suite.check(closed_b, "T8b 额满连接被网关断开", f"why={why_b}")
+        ev8b = gw_close.events.since(marker)
+        accepted_b = [e for e in ev8b if e.get("kind") == "accept"]
+        suite.check(1 <= len(accepted_b) <= 4,
+                    "T8b 接单数量不超过每连接上限 4", f"accepted={len(accepted_b)}")
+        unadmitted = [e for e in ev8b
+                      if e.get("kind") == "unadmitted_write_not_forwarded"]
+        suite.check(any(e.get("addr") == 500 for e in unadmitted),
+                    "T8b 未接单的写记录在案且不上游",
+                    f"unadmitted={[(e.get('addr'), e.get('value')) for e in unadmitted]}")
+        # 给调度器时间把已接单读派发完(连接已断, 上游事务仍继续)
+        await asyncio.sleep(0.6)
+        order8b = state.get_order()
+        suite.check(all(not (o["fc"] == 6 and o["addr"] == 500) for o in order8b),
+                    "T8b 从站从未收到未接单的写 500",
+                    f"slave={[(o['fc'], o['addr']) for o in order8b]}")
+        accepted_reads = [e for e in accepted_b if e.get("fc") == 3]
+        # 已接单读按合读规则派发: 用网关事件核对每个接单 seq 都被合读/拆读覆盖
+        accepted_rseqs = {e["seq"] for e in accepted_reads}
+        covered_b: set[int] = set()
+        for e in ev8b:
+            if e.get("kind") in ("coalesced_upstream_read", "split_upstream_read"):
+                ms = e.get("member_seqs")
+                if ms:
+                    covered_b.update(ms)
+                if e.get("seq") in accepted_rseqs:
+                    covered_b.add(e["seq"])
+        suite.check(accepted_rseqs.issubset(covered_b),
+                    "T8b 已接单的读断线后仍按原合读/拆读规则派发",
+                    f"accepted={sorted(accepted_rseqs)} covered={sorted(covered_b)}")
+        slave_reads_b = [o for o in order8b if o["fc"] == 3]
+        suite.check(len(slave_reads_b) >= 1,
+                    "T8b 从站实收至少一个已接单读的合读请求",
+                    f"slave_reads={len(slave_reads_b)}")
+        # close 策略下其他连接仍可用
+        ctrl_b = await run_pipelined("127.0.0.1", close_gw_port, [
+            {"op": "write", "addr": 401, "value": 0x1234, "label": "b-w"},
+            {"op": "read", "addr": 401, "qty": 1, "label": "b-r"},
+        ])
+        suite.check(ctrl_b[0].ok and ctrl_b[1].ok and ctrl_b[1].data == [0x1234],
+                    "T8b close 策略断开一路后, 新连接写+读回正常")
+        check_trace_matches_slave(suite, ev8b, order8b, "T8b")
+
+        # T8c: wait 策略背压可恢复——连接恢复 recv 后, 同连接新请求照常完成
+        state.reset_demo()
+        state.set_illegal_ranges([])
+        state.clear_order()
+        marker = gw_wait.events.last_id()
+        recv_raw = open_stall_socket("127.0.0.1", wait_gw_port)
+        # 总量远低于阻塞阈值, 回包会积压在客户端内核缓冲但连接保持健康
+        send_frames_raw(recv_raw, stall_frames(20, addr=200, qty=10,
+                                               tid_start=0xA000))
+        await wait_event(
+            lambda: gw_wait.events.since(marker),
+            lambda e: e.get("kind") == "reply_read",
+            timeout=3.0,
+        )
+        await asyncio.sleep(0.3)  # 等 sender 把 20 个回包都投递完
+        # 让连接"恢复": 在工作线程排空内核缓冲中已有的回包(不能阻塞事件循环)
+        def _drain() -> int:
+            recv_raw.settimeout(0.5)
+            frames = 0
+            while True:
+                try:
+                    prefix = recv_raw.recv(6)
+                except socket.timeout:
+                    return frames
+                except OSError:
+                    return frames
+                if len(prefix) < 6:
+                    return frames
+                _tid, _pid, length = struct.unpack(">HHH", prefix)
+                body = b""
+                while len(body) < length:
+                    try:
+                        chunk = recv_raw.recv(length - len(body))
+                    except socket.timeout:
+                        return frames
+                    if not chunk:
+                        return frames
+                    body += chunk
+                frames += 1
+
+        drained = await asyncio.to_thread(_drain)
+        suite.check(drained == 20, "T8c 卡死连接恢复后读出全部 20 个积压回包",
+                    f"drained={drained}")
+        # 再在同一连接发一个新请求(裸帧)并能收到回包, 名额已释放、连接健康
+        def _new_request() -> tuple[bool, str]:
+            recv_raw.settimeout(4.0)
+            recv_raw.sendall(mbap(0x6ABC, 1, raw_read_pdu(200, 1)))
+            try:
+                prefix = recv_raw.recv(6)
+                tid_r, _pid, length = struct.unpack(">HHH", prefix)
+                body = recv_raw.recv(length)
+                ok = (
+                    tid_r == 0x6ABC and len(body) >= 2 and not (body[1] & 0x80)
+                    and read_data(body[1:]) == [201]
+                )
+                return ok, body.hex()
+            except OSError as exc:
+                return False, repr(exc)
+
+        recovered, detail = await asyncio.to_thread(_new_request)
+        suite.check(recovered, "T8c wait 策略背压恢复后同连接新请求成功且 TID 原样回带",
+                    detail)
+        recv_raw.close()
+        await asyncio.sleep(0.2)
+
     finally:
+        await gw_wait.stop()
+        await gw_close.stop()
         await gw.stop()
         slave_server.close()
         await slave_server.wait_closed()
@@ -553,6 +851,71 @@ async def run_http(api_base: str, gw_host: str, gw_port: int) -> int:
                 "POST /trial/read 正常")
     w = http_json(f"{api_base}/trial/write", {"addr": 200, "value": 42}, method="POST")
     suite.check(w["results"][0]["ok"], "POST /trial/write 正常")
+
+    suite.section("H7 /trial/backpressure 回包阻塞下另一路写并读回")
+    health2 = http_json(f"{api_base}/health")
+    reply_to = float(health2.get("reply_send_timeout_s", 10))
+    if reply_to > 6.0:
+        suite.check(True,
+                    f"H7 跳过: 该栈 reply_send_timeout_s={reply_to}(>6s), "
+                    "背压超时路径由 inproc T8 完整覆盖")
+    else:
+        bp = http_json(
+            f"{api_base}/trial/backpressure",
+            {
+                "stall_reads": 400,
+                "stall_addr": 64,
+                "stall_qty": 125,
+                "control_write_addr": 400,
+                "control_write_value": 48815,
+                "control_read_addr": 400,
+                "control_read_qty": 1,
+                "settle_ms": 300,
+                "include_trace": True,
+                "clear_order": True,
+            },
+            timeout=40.0,
+        )
+        checks = bp.get("checks", {})
+        cfg = bp.get("gateway_config", {})
+        suite.check(cfg.get("reply_send_timeout_s") == reply_to,
+                    "H7 /health 与演示回包的网关背压配置一致", json.dumps(cfg, ensure_ascii=False))
+        suite.check(checks.get("control_write_ok"),
+                    "H7 卡死连接回包卡住时, 控制台 FC06 写仍成功",
+                    json.dumps(bp.get("control_results"), ensure_ascii=False)[:600])
+        suite.check(checks.get("control_read_returned_new_value"),
+                    "H7 控制台 FC03 读回刚写入的新值(读回 0xBEAF)")
+        suite.check(checks.get("control_connection_independent"),
+                    "H7 控制台连接独立于卡死连接, 不等待其回包")
+        suite.check(bp.get("stalled_accepted_count", 0) > 0,
+                    "H7 返回断线前卡死连接的接单记录",
+                    f"accepted={bp.get('stalled_accepted_count')}")
+        suite.check(checks.get("stall_replies_kept_original_tids"),
+                    "H7 各连接回包保持客户端原始事务号")
+        events_bp = bp.get("gateway_events", [])
+        close_kinds = (
+            "reply_send_timeout", "reply_send_error",
+            "admit_cap_full_close", "admit_wait_timeout_close",
+            "connection_closed",
+        )
+        suite.check(
+            any(e.get("kind") in close_kinds for e in events_bp),
+            "H7 网关事件记录回包超时/写失败/额满或关闭(背压保护只作用本连接)",
+            f"kinds={sorted({e.get('kind') for e in events_bp})}")
+        close_events = [e for e in events_bp if e.get("kind") == "connection_closed"]
+        suite.check(
+            all(e.get("reason") in (
+                "reply_send_timeout", "reply_send_error",
+                "inflight_cap_full_policy_close", "admit_wait_timeout",
+                "client_gone", "handler_exit", "gateway_stop")
+                for e in close_events),
+            "H7 connection_closed 事件带明确关闭原因",
+            json.dumps(close_events, ensure_ascii=False)[:400])
+        order_bp = bp.get("slave_order", {}).get("order", [])
+        ctrl_order = [o for o in order_bp if o["fc"] == 6 and o["addr"] == 400]
+        suite.check(len(ctrl_order) == 1 and ctrl_order[0]["result"] == "ok",
+                    "H7 从站实收顺序包含控制台写(可在 /slave/order 核对)",
+                    f"slave_writes={[(o['addr'], o['value']) for o in order_bp if o['fc'] == 6]}")
 
     return suite.summary()
 

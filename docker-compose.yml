@@ -51,6 +51,22 @@ services:
       SLAVE_ADMIN_URL: "http://slave:8081"
       # 合读短窗(毫秒); 窗内重叠/相邻读合并, 窗内写作为屏障
       COALESCE_WINDOW_MS: "20"
+      # ---- 每连接背压保护(均可配) ----
+      # 单连接接单上限: 一个请求从接单到回包发完都占一个名额。
+      # 演示值 512 可容纳 /trial/backpressure 的 400 个卡死请求(每个独立回包),
+      # 使回包先在发送缓冲(约 138 帧)处超时, 而不是先耗尽名额;
+      # 生产可按 PLC/网络能力调小(如 16/32), 此时额满由 wait/close 策略处理。
+      GATEWAY_MAX_INFLIGHT: "512"
+      # 额满策略: wait=等本连接空出名额(TCP 背压); close=直接断开本连接
+      GATEWAY_ADMIT_POLICY: "wait"
+      # wait 策略下名额获取超时(秒), 0=无限等待; 超时也只断开本连接
+      GATEWAY_ADMIT_ACQUIRE_TIMEOUT_S: "30"
+      # 回包发送超时(秒): drain 超过该时间只断开本连接, 其他连接不受影响
+      GATEWAY_REPLY_TIMEOUT_S: "3"
+      # 试验用: 收紧下游发送缓冲与 asyncio 写水位, 让 /trial/backpressure
+      # 能确定性复现"回包卡住"; 生产可都设 0 恢复系统默认
+      GATEWAY_DOWNSTREAM_SNDBUF: "512"
+      GATEWAY_DOWNSTREAM_WRITE_HIGH_WATERMARK: "512"
       # /trial/* 由 API 进程内的 Modbus 客户端回连本机网关
       TRIAL_GATEWAY_HOST: "127.0.0.1"
       TRIAL_GATEWAY_PORT: "5020"
